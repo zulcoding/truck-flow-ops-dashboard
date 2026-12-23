@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowUpRight, Bell, Brain, CalendarClock,
   Camera, Check, ChevronRight, Container, Cpu, Crosshair, Database, Eye,
@@ -10,9 +10,10 @@ import {
   CAMERA_IDS, PTZ_REFERENCE_DEGREES, PTZ_TOLERANCE_DEGREES, aggregateCrossings, ptzStateForAngle,
   type CameraId, type HealthState,
 } from "./data/contract.ts";
+import { sampleCrossingWindow } from "./data/crossingWindow.ts";
 import { simulationElapsedMs, toggleSimulationPause, type SimulationClock } from "./data/simulationClock.ts";
 import { CROSSING_INTERVAL_MS, HEALTH_INTERVAL_MS, SYNTHETIC_STREAM_LABELS, createSyntheticFeed } from "./data/syntheticFeed.ts";
-import { DAY_MS, HOUR_MS, aggregateWibDay, wibDayStartMs } from "./data/wib.ts";
+import { HOUR_MS, aggregateWibDay, wibDayStartMs } from "./data/wib.ts";
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
@@ -138,7 +139,6 @@ function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large
 
 /* ================= APP ================= */
 export default function App() {
-  const [ptzAngle, setPtzAngle] = useState(PTZ_REFERENCE_DEGREES + PTZ_TOLERANCE_DEGREES);
   const [threshold, setThreshold] = useState(0.82);
   const [reviewIdx, setReviewIdx] = useState(0);
   const [counts, setCounts] = useState({ approved: 1247, rejected: 89, relabeled: 156 });
@@ -159,26 +159,32 @@ export default function App() {
     const initialSampleMs = performance.now();
     return { feed: createSyntheticFeed(42, Date.now()), initialSampleMs };
   });
-  const [clock, setClock] = useState<SimulationClock>({ elapsedBeforeRunMs: 0, runningSinceMs: initialSampleMs });
-  const [sampleMs, setSampleMs] = useState(initialSampleMs);
-  const [crossings, setCrossings] = useState({ tick: 0, events: feed.history });
+  const [{ clock, elapsedMs, crossings }, setSimulation] = useState(() => ({
+    clock: { elapsedBeforeRunMs: 0, runningSinceMs: initialSampleMs } as SimulationClock,
+    elapsedMs: 0,
+    crossings: { tick: 0, events: feed.history, ptzAngle: PTZ_REFERENCE_DEGREES + PTZ_TOLERANCE_DEGREES },
+  }));
   const paused = clock.runningSinceMs === null;
-  const elapsedMs = simulationElapsedMs(clock, sampleMs);
   const simulationMs = feed.startMs + Math.floor(elapsedMs);
   const dayStartMs = wibDayStartMs(simulationMs);
   const wib = eventTime.format(simulationMs);
   const date = demoDate.format(simulationMs);
   const healthTick = Math.floor(elapsedMs / HEALTH_INTERVAL_MS);
-  const crossingTick = Math.floor(elapsedMs / CROSSING_INTERVAL_MS);
+  const { ptzAngle } = crossings;
   const ptzState = ptzStateForAngle(ptzAngle);
   const { cameras } = useMemo(() => feed.healthAt(healthTick, ptzState), [feed, healthTick, ptzState]);
   const medianLatency = cameras.In.latency.medianMs;
 
-  const togglePause = () => {
-    const nowMs = performance.now();
-    setClock(previous => toggleSimulationPause(previous, nowMs));
-    setSampleMs(nowMs);
-  };
+  const sampleSimulation = useCallback((nowMs: number, { togglePause = false, ptzAngle }: { togglePause?: boolean; ptzAngle?: number } = {}) => {
+    setSimulation(previous => {
+      const clock = togglePause ? toggleSimulationPause(previous.clock, nowMs) : previous.clock;
+      const elapsedMs = simulationElapsedMs(clock, nowMs);
+      const crossings = sampleCrossingWindow(feed, previous.crossings, feed.startMs + Math.floor(elapsedMs), ptzAngle);
+      return { clock, elapsedMs, crossings };
+    });
+  }, [feed]);
+  const togglePause = () => sampleSimulation(performance.now(), { togglePause: true });
+  const setPtzAngle = (ptzAngle: number) => sampleSimulation(performance.now(), { ptzAngle });
 
   useEffect(() => {
     if (clock.runningSinceMs === null) return;
@@ -186,9 +192,9 @@ export default function App() {
     const nextBoundary = (interval: number) => (Math.floor(elapsedMs / interval) + 1) * interval;
     const nextMs = Math.min(nextBoundary(1000), nextBoundary(HEALTH_INTERVAL_MS), nextBoundary(CROSSING_INTERVAL_MS));
     const delayMs = nextMs - simulationElapsedMs(clock, performance.now());
-    const timer = setTimeout(() => setSampleMs(performance.now()), Math.ceil(delayMs));
+    const timer = setTimeout(() => sampleSimulation(performance.now()), Math.ceil(delayMs));
     return () => clearTimeout(timer);
-  }, [clock, elapsedMs]);
+  }, [clock, elapsedMs, sampleSimulation]);
 
   useEffect(() => {
     if (healthTick === 0) return;
@@ -200,22 +206,6 @@ export default function App() {
       power: clamp(Math.round(m.power + rnd(-2, 2)), 50, 66),
     }));
   }, [healthTick]);
-
-  const tickCrossings = useEffectEvent((tick: number) => {
-    setCrossings(previous => {
-      if (tick <= previous.tick) return previous;
-      const cutoff = feed.startMs + tick * CROSSING_INTERVAL_MS - DAY_MS;
-      const events = previous.events.filter(event => event.occurredAtMs >= cutoff);
-      // A delayed timer can skip ticks; only replay those still in the rolling window.
-      const firstTick = Math.max(previous.tick + 1, tick - Math.floor(DAY_MS / CROSSING_INTERVAL_MS));
-      for (let next = firstTick; next <= tick; next++) events.push(...feed.crossingsAt(next, ptzState));
-      return { tick, events };
-    });
-  });
-
-  useEffect(() => {
-    tickCrossings(crossingTick);
-  }, [crossingTick]);
 
   const { totals, flow, inbound, outbound } = useMemo(() => {
     const events = crossings.events;
