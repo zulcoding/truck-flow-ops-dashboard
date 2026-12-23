@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowUpRight, Bell, Brain, CalendarClock,
   Camera, Check, ChevronRight, Container, Cpu, Crosshair, Database, Eye,
@@ -6,16 +6,26 @@ import {
   RotateCcw, ScanLine, Shield, Sparkles, Timer, TrendingUp, Truck,
   Video, X, Layers
 } from "lucide-react";
+import {
+  CAMERA_IDS, PTZ_REFERENCE_DEGREES, PTZ_TOLERANCE_DEGREES, aggregateCrossings, ptzStateForAngle,
+  type CameraId, type HealthState,
+} from "./data/contract.ts";
+import { sampleCrossingWindow } from "./data/crossingWindow.ts";
+import { simulationElapsedMs, toggleSimulationPause, type SimulationClock } from "./data/simulationClock.ts";
+import { CROSSING_INTERVAL_MS, HEALTH_INTERVAL_MS, SYNTHETIC_STREAM_LABELS, createSyntheticFeed } from "./data/syntheticFeed.ts";
+import { HOUR_MS, aggregateWibDay, wibDayStartMs } from "./data/wib.ts";
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
-const pick = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
+const hourLabel = (hour: number) => String(hour).padStart(2, "0");
+const eventTime = new Intl.DateTimeFormat("id-ID", { timeZone: "Asia/Jakarta", timeStyle: "medium", hour12: false });
+const demoDate = new Intl.DateTimeFormat("id-ID", { timeZone: "Asia/Jakarta", weekday: "short", day: "2-digit", month: "short", year: "numeric" });
+const latencyLabel = (ms: number | null) => ms === null ? "—" : `${ms}ms`;
+const healthColors: Record<HealthState, string> = { ok: "text-lime-400", degraded: "text-amber-300", down: "text-red-300", "no-data": "text-zinc-400" };
 
 /* ---------- types ---------- */
 type Label = "truck_container" | "truck_empty";
-type Checkpoint = "In" | "Out" | "Buffer PTZ";
-type Ev = { id: number; time: string; cp: Checkpoint; label: Label; conf: number; plate: string; dir: "IN" | "OUT" | "MOVE" };
-type ReviewItem = { id: string; cp: Checkpoint; time: string; track: string; modelA: Label; modelAConf: number; modelB: Label; modelBConf: number; proposed: Label; agree: boolean; plate: string };
+type ReviewItem = { id: string; cp: CameraId; time: string; track: string; modelA: Label; modelAConf: number; modelB: Label; modelBConf: number; proposed: Label; agree: boolean; plate: string };
 
 const REVIEW_ITEMS: ReviewItem[] = [
   { id: "RV-8841", cp: "In", time: "14:22:08 WIB", track: "TRK-00942", modelA: "truck_container", modelAConf: 0.96, modelB: "truck_container", modelBConf: 0.94, proposed: "truck_container", agree: true, plate: "DEMO-01" },
@@ -27,23 +37,6 @@ const REVIEW_ITEMS: ReviewItem[] = [
   { id: "RV-8847", cp: "In", time: "14:19:22 WIB", track: "TRK-00905", modelA: "truck_container", modelAConf: 0.58, modelB: "truck_container", modelBConf: 0.55, proposed: "truck_container", agree: true, plate: "DEMO-07" },
   { id: "RV-8848", cp: "Buffer PTZ", time: "14:18:49 WIB", track: "TRK-00897", modelA: "truck_empty", modelAConf: 0.67, modelB: "truck_container", modelBConf: 0.71, proposed: "truck_container", agree: false, plate: "DEMO-08" },
 ];
-
-const HOURLY_INIT = [
-  { h: "00", c: 8, e: 4 }, { h: "01", c: 5, e: 3 }, { h: "02", c: 4, e: 2 }, { h: "03", c: 6, e: 3 },
-  { h: "04", c: 11, e: 6 }, { h: "05", c: 18, e: 9 }, { h: "06", c: 32, e: 14 }, { h: "07", c: 48, e: 21 },
-  { h: "08", c: 62, e: 28 }, { h: "09", c: 71, e: 31 }, { h: "10", c: 68, e: 26 }, { h: "11", c: 59, e: 24 },
-  { h: "12", c: 44, e: 19 }, { h: "13", c: 52, e: 22 }, { h: "14", c: 66, e: 27 }, { h: "15", c: 58, e: 23 },
-  { h: "16", c: 61, e: 25 }, { h: "17", c: 49, e: 20 }, { h: "18", c: 38, e: 16 }, { h: "19", c: 29, e: 12 },
-  { h: "20", c: 22, e: 9 }, { h: "21", c: 16, e: 7 }, { h: "22", c: 12, e: 5 }, { h: "23", c: 9, e: 4 },
-];
-
-function useClock() {
-  const [now, setNow] = useState(new Date());
-  useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t); }, []);
-  const wib = now.toLocaleTimeString("id-ID", { timeZone: "Asia/Jakarta", hour12: false });
-  const date = now.toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta", weekday: "short", day: "2-digit", month: "short", year: "numeric" });
-  return { wib, date };
-}
 
 /* ---------- small components ---------- */
 function PanelHead({ icon: Icon, title, sub, right }: { icon: any; title: string; sub?: string; right?: React.ReactNode }) {
@@ -103,11 +96,10 @@ function SyntheticFeed({ compact = false }: { compact?: boolean }) {
   );
 }
 
-function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large = false, paused }: {
-  name: string; stream: string; fps: number; latency: number; cpu: number; gpu: number;
-  boxes: React.ReactNode; badge?: React.ReactNode; large?: boolean; paused: boolean;
+function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large = false, paused, wib }: {
+  name: string; stream: string; fps: number; latency: number | null; cpu: number; gpu: number;
+  boxes: React.ReactNode; badge?: React.ReactNode; large?: boolean; paused: boolean; wib?: string;
 }) {
-  const { wib } = useClock();
   return (
     <div className="overflow-hidden rounded-lg border border-[#1c2a21] bg-[#0b100d]">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1c2a21] bg-[#0e1511] px-2.5 py-1.5">
@@ -119,7 +111,7 @@ function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large
         </div>
         <div className="flex items-center gap-2 font-mono text-[9px]">
           <span className="rounded bg-[#16211a] px-1.5 py-0.5 text-zinc-300"><b className="text-lime-300">{fps.toFixed(0)}</b> FPS</span>
-          <span className="rounded bg-[#16211a] px-1.5 py-0.5 text-zinc-300"><b className="text-cyan-300">{latency.toFixed(0)}ms</b> LAT</span>
+          <span className="rounded bg-[#16211a] px-1.5 py-0.5 text-zinc-300"><b className="text-cyan-300">{latencyLabel(latency)}</b> LAT</span>
           <span className="hidden rounded bg-[#16211a] px-1.5 py-0.5 text-zinc-300 md:inline">CPU <b className="text-zinc-100">{cpu.toFixed(0)}%</b></span>
           <span className="hidden rounded bg-[#16211a] px-1.5 py-0.5 text-zinc-300 md:inline">GPU <b className="text-zinc-100">{gpu.toFixed(0)}%</b></span>
           <button aria-label={`Maximize ${name} camera panel`} className="rounded bg-[#16211a] p-1 text-zinc-400 hover:text-white"><Maximize2 size={11} /></button>
@@ -129,7 +121,7 @@ function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large
         <SyntheticFeed />
         <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-lime-300/50"><Crosshair size={22} /></div>
         {boxes}
-        <div className="absolute right-2 top-2 rounded bg-black/60 px-1.5 py-1 font-mono text-[8px] text-zinc-300">{large && `${wib} WIB • `}{paused ? "PAUSED" : "SIMULATED"}</div>
+        <div className="absolute right-2 top-2 rounded bg-black/60 px-1.5 py-1 font-mono text-[8px] text-zinc-300">{wib && `${wib} WIB • `}{paused ? "PAUSED" : "SIMULATED"}</div>
         {/* bottom detection strip */}
         <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-2">
           <div className="flex gap-1.5">
@@ -147,9 +139,6 @@ function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large
 
 /* ================= APP ================= */
 export default function App() {
-  const { wib, date } = useClock();
-  const [paused, setPaused] = useState(false);
-  const [ptzAngle, setPtzAngle] = useState(145);
   const [threshold, setThreshold] = useState(0.82);
   const [reviewIdx, setReviewIdx] = useState(0);
   const [counts, setCounts] = useState({ approved: 1247, rejected: 89, relabeled: 156 });
@@ -165,74 +154,78 @@ export default function App() {
     { id: 3, sev: "LOW", title: "GPU VRAM 78% — mendekati batas", desc: "11.9 / 15.9 GB • batch inference normal.", time: "13:57", ack: false },
   ]);
 
-  const [metrics, setMetrics] = useState({ inFps: 24.8, outFps: 23.1, bufFps: 21.4, latency: 38, cpu: 54, gpu: 71, vram: 12.4, temp: 62, power: 58, outBitrate: 5.1, dropped: 14 });
-  const [flow, setFlow] = useState({ in: { c: 312, e: 148 }, out: { c: 289, e: 162 }, buffer: { c: 241, e: 132 } });
-  const [hourly, setHourly] = useState(HOURLY_INIT);
-  const [events, setEvents] = useState<Ev[]>([
-    { id: 1, time: "14:22:08", cp: "In", label: "truck_container", conf: 0.96, plate: "DEMO-01", dir: "IN" },
-    { id: 2, time: "14:21:47", cp: "Out", label: "truck_empty", conf: 0.88, plate: "DEMO-02", dir: "OUT" },
-    { id: 3, time: "14:21:12", cp: "Buffer PTZ", label: "truck_container", conf: 0.93, plate: "DEMO-03", dir: "MOVE" },
-    { id: 4, time: "14:20:31", cp: "In", label: "truck_empty", conf: 0.91, plate: "DEMO-04", dir: "IN" },
-    { id: 5, time: "14:19:58", cp: "Out", label: "truck_container", conf: 0.89, plate: "DEMO-05", dir: "OUT" },
-    { id: 6, time: "14:19:22", cp: "Buffer PTZ", label: "truck_empty", conf: 0.86, plate: "DEMO-06", dir: "MOVE" },
-  ]);
-  const evId = useRef(7);
+  const [metrics, setMetrics] = useState({ cpu: 54, gpu: 71, vram: 12.4, temp: 62, power: 58 });
+  const [{ feed, initialSampleMs }] = useState(() => {
+    const initialSampleMs = performance.now();
+    return { feed: createSyntheticFeed(42, Date.now()), initialSampleMs };
+  });
+  const [{ clock, elapsedMs, crossings }, setSimulation] = useState(() => ({
+    clock: { elapsedBeforeRunMs: 0, runningSinceMs: initialSampleMs } as SimulationClock,
+    elapsedMs: 0,
+    crossings: { tick: 0, events: feed.history, ptzAngle: PTZ_REFERENCE_DEGREES + PTZ_TOLERANCE_DEGREES },
+  }));
+  const paused = clock.runningSinceMs === null;
+  const simulationMs = feed.startMs + Math.floor(elapsedMs);
+  const dayStartMs = wibDayStartMs(simulationMs);
+  const wib = eventTime.format(simulationMs);
+  const date = demoDate.format(simulationMs);
+  const healthTick = Math.floor(elapsedMs / HEALTH_INTERVAL_MS);
+  const { ptzAngle } = crossings;
+  const ptzState = ptzStateForAngle(ptzAngle);
+  const { cameras } = useMemo(() => feed.healthAt(healthTick, ptzState), [feed, healthTick, ptzState]);
+  const medianLatency = cameras.In.latency.medianMs;
 
-  /* live metrics tick */
+  const sampleSimulation = useCallback((nowMs: number, { togglePause = false, ptzAngle }: { togglePause?: boolean; ptzAngle?: number } = {}) => {
+    setSimulation(previous => {
+      const clock = togglePause ? toggleSimulationPause(previous.clock, nowMs) : previous.clock;
+      const elapsedMs = simulationElapsedMs(clock, nowMs);
+      const crossings = sampleCrossingWindow(feed, previous.crossings, feed.startMs + Math.floor(elapsedMs), ptzAngle);
+      return { clock, elapsedMs, crossings };
+    });
+  }, [feed]);
+  const togglePause = () => sampleSimulation(performance.now(), { togglePause: true });
+  const setPtzAngle = (ptzAngle: number) => sampleSimulation(performance.now(), { ptzAngle });
+
   useEffect(() => {
-    if (paused) return;
-    const t = setInterval(() => {
-      setMetrics(m => ({
-        inFps: clamp(m.inFps + rnd(-0.6, 0.6), 22, 26),
-        outFps: clamp(m.outFps + rnd(-0.7, 0.5), 20, 25),
-        bufFps: clamp(m.bufFps + rnd(-0.8, 0.6), 18, 24),
-        latency: clamp(Math.round(m.latency + rnd(-3, 3)), 31, 52),
-        cpu: clamp(Math.round(m.cpu + rnd(-4, 4)), 42, 68),
-        gpu: clamp(Math.round(m.gpu + rnd(-5, 5)), 58, 86),
-        vram: clamp(m.vram + rnd(-0.2, 0.2), 11.2, 13.4),
-        temp: clamp(Math.round(m.temp + rnd(-1, 1)), 58, 68),
-        power: clamp(Math.round(m.power + rnd(-2, 2)), 50, 66),
-        outBitrate: clamp(m.outBitrate + rnd(-0.15, 0.15), 4.6, 6.4),
-        dropped: clamp(m.dropped + Math.round(rnd(-1, 2)), 6, 28),
-      }));
-    }, 1400);
-    return () => clearInterval(t);
-  }, [paused]);
+    if (clock.runningSinceMs === null) return;
+    // Wake at the next clock, health, or crossing boundary without restarting tick intervals on resume.
+    const nextBoundary = (interval: number) => (Math.floor(elapsedMs / interval) + 1) * interval;
+    const nextMs = Math.min(nextBoundary(1000), nextBoundary(HEALTH_INTERVAL_MS), nextBoundary(CROSSING_INTERVAL_MS));
+    const delayMs = nextMs - simulationElapsedMs(clock, performance.now());
+    const timer = setTimeout(() => sampleSimulation(performance.now()), Math.ceil(delayMs));
+    return () => clearTimeout(timer);
+  }, [clock, elapsedMs, sampleSimulation]);
 
-  /* event generator */
   useEffect(() => {
-    if (paused) return;
-    const t = setInterval(() => {
-      const cp = pick<Checkpoint>(["In", "Out", "Buffer PTZ"]);
-      const label = pick<Label>(["truck_container", "truck_empty"]);
-      const conf = rnd(0.78, 0.98);
-      const id = evId.current++;
-      const plate = `DEMO-${String(id).padStart(2, "0")}`;
-      const now = new Date().toLocaleTimeString("id-ID", { timeZone: "Asia/Jakarta", hour12: false });
-      const dir: Ev["dir"] = cp === "In" ? "IN" : cp === "Out" ? "OUT" : "MOVE";
-      setEvents(prev => [{ id, time: now, cp, label, conf, plate, dir }, ...prev].slice(0, 9));
-      setFlow(prev => {
-        const key = cp === "In" ? "in" : cp === "Out" ? "out" : "buffer";
-        const cur = prev[key];
-        return { ...prev, [key]: label === "truck_container" ? { ...cur, c: cur.c + 1 } : { ...cur, e: cur.e + 1 } };
-      });
-      setHourly(prev => {
-        const copy = [...prev];
-        const idx = 14;
-        copy[idx] = { ...copy[idx], [label === "truck_container" ? "c" : "e"]: copy[idx][label === "truck_container" ? "c" : "e"] + 1 };
-        return copy;
-      });
-    }, 5200);
-    return () => clearInterval(t);
-  }, [paused]);
+    if (healthTick === 0) return;
+    setMetrics(m => ({
+      cpu: clamp(Math.round(m.cpu + rnd(-4, 4)), 42, 68),
+      gpu: clamp(Math.round(m.gpu + rnd(-5, 5)), 58, 86),
+      vram: clamp(m.vram + rnd(-0.2, 0.2), 11.2, 13.4),
+      temp: clamp(Math.round(m.temp + rnd(-1, 1)), 58, 68),
+      power: clamp(Math.round(m.power + rnd(-2, 2)), 50, 66),
+    }));
+  }, [healthTick]);
 
-  const totalC = flow.in.c + flow.out.c + flow.buffer.c;
-  const totalE = flow.in.e + flow.out.e + flow.buffer.e;
-  const totalToday = totalC + totalE;
+  const { totals, flow, inbound, outbound } = useMemo(() => {
+    const events = crossings.events;
+    return {
+      totals: aggregateCrossings(events),
+      flow: {
+        in: aggregateCrossings(events.filter(event => event.cameraId === "In")),
+        out: aggregateCrossings(events.filter(event => event.cameraId === "Out")),
+        buffer: aggregateCrossings(events.filter(event => event.cameraId === "Buffer PTZ")),
+      },
+      inbound: aggregateCrossings(events.filter(event => event.direction === "inbound")).total,
+      outbound: aggregateCrossings(events.filter(event => event.direction === "outbound")).total,
+    };
+  }, [crossings.events]);
+  const hourly = useMemo(() => aggregateWibDay(crossings.events, dayStartMs), [crossings.events, dayStartMs]);
+  const events = crossings.events.slice(-9).reverse();
   const reviewed = counts.approved + counts.rejected + counts.relabeled;
   const item = REVIEW_ITEMS[reviewIdx % REVIEW_ITEMS.length];
-  const ptzDelta = Math.abs(ptzAngle - 142);
-  const ptzStatus = ptzDelta <= 3 ? { label: "REFERENCE OK", tone: "lime" as const } : ptzDelta <= 15 ? { label: "MOVED", tone: "amber" as const } : { label: "PARTIAL / OFF-REF", tone: "red" as const };
+  const ptzDelta = Math.abs(ptzAngle - PTZ_REFERENCE_DEGREES);
+  const ptzStatus = ptzState === "reference-valid" ? { label: "REFERENCE OK", tone: "lime" as const } : ptzDelta <= 15 ? { label: "MOVED", tone: "amber" as const } : { label: "PARTIAL / OFF-REF", tone: "red" as const };
 
   const showToast = (msg: string) => { setToast(msg); setTimeout(() => setToast(null), 2600); };
 
@@ -259,7 +252,9 @@ export default function App() {
   });
 
   const autoCount = useMemo(() => REVIEW_ITEMS.filter(r => r.agree && Math.min(r.modelAConf, r.modelBConf) >= threshold).length, [threshold]);
-  const maxHour = Math.max(...hourly.map(h => h.c + h.e));
+  const nowHour = Math.floor((simulationMs - dayStartMs) / HOUR_MS);
+  const maxHour = Math.max(...hourly.map(h => h.total));
+  const peakHour = hourly.findIndex(h => h.total === maxHour);
 
   const flowRows = [
     { name: "In", sub: "Gate Masuk • Lane 01", ...flow.in, delta: "+8.2%" },
@@ -292,7 +287,7 @@ export default function App() {
             <button aria-label={`Active alerts: ${alerts.filter(a => !a.ack).length}`} className="relative rounded border border-[#24352b] bg-[#0e1511] p-2 text-zinc-300 hover:text-white">
               <Bell size={14} /><span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 font-mono text-[8px] font-bold text-white">{alerts.filter(a => !a.ack).length}</span>
             </button>
-            <button onClick={() => setPaused(p => !p)} className={`flex items-center gap-1.5 rounded px-3 py-2 font-mono text-[10px] font-bold ${paused ? "bg-lime-400 text-black" : "bg-[#16211a] text-zinc-200 border border-[#24352b]"}`}>
+            <button onClick={togglePause} className={`flex items-center gap-1.5 rounded px-3 py-2 font-mono text-[10px] font-bold ${paused ? "bg-lime-400 text-black" : "bg-[#16211a] text-zinc-200 border border-[#24352b]"}`}>
               {paused ? <Play size={12} /> : <Pause size={12} />} {paused ? "RESUME DEMO" : "PAUSE DEMO"}
             </button>
           </div>
@@ -302,7 +297,8 @@ export default function App() {
           <div className="ticker-track flex w-max gap-8 whitespace-nowrap font-mono text-[9px] text-zinc-500">
             {[0, 1].map(n => (
               <span key={n} className="flex gap-8">
-                <span>IN <b className="text-lime-400">OK 24.8fps</b></span><span>OUT <b className="text-amber-300">DEGRADED 5.1Mbps</b></span><span>BUFFER PTZ <b className="text-lime-400">OK 21.4fps</b></span><span>GPU <b className="text-zinc-200">{metrics.gpu}% • VRAM {metrics.vram.toFixed(1)}/15.9GB</b></span><span>PTZ ANGLE <b className="text-zinc-200">{ptzAngle}° (ref 142°)</b></span><span>CONSENSUS THRESHOLD <b className="text-cyan-300">{threshold.toFixed(2)}</b></span><span>QUEUE REVIEW <b className="text-zinc-200">{reviewed}/3000</b></span><span>SELF-TRAIN NEXT <b className="text-zinc-200">02:00 WIB</b></span><span className="text-zinc-600">— SYNTHETIC ONLY —</span>
+                {CAMERA_IDS.map(id => <span key={id}>{id.toUpperCase()} <b className={healthColors[cameras[id].state]}>{cameras[id].state.toUpperCase()}{cameras[id].state !== "no-data" && ` ${id === "Out" ? `${cameras[id].bitrateMbps.toFixed(1)}Mbps` : `${cameras[id].decodeFps.toFixed(1)}fps`}`}</b></span>)}
+                <span>GPU <b className="text-zinc-200">{metrics.gpu}% • VRAM {metrics.vram.toFixed(1)}/15.9GB</b></span><span>PTZ ANGLE <b className="text-zinc-200">{ptzAngle}° (ref {PTZ_REFERENCE_DEGREES}°)</b></span><span>CONSENSUS THRESHOLD <b className="text-cyan-300">{threshold.toFixed(2)}</b></span><span>QUEUE REVIEW <b className="text-zinc-200">{reviewed}/3000</b></span><span>SELF-TRAIN NEXT <b className="text-zinc-200">02:00 WIB</b></span><span className="text-zinc-600">— SYNTHETIC ONLY —</span>
               </span>
             ))}
           </div>
@@ -312,10 +308,10 @@ export default function App() {
       {/* ===== KPI STRIP ===== */}
       <section className="grid grid-cols-2 gap-2 p-2 pb-0 md:grid-cols-3 xl:grid-cols-6">
         {[
-          { label: "TRUCKS TODAY", value: totalToday.toLocaleString("id-ID"), sub: "semua checkpoint", delta: "+12.4%", up: true, icon: Truck },
-          { label: "CONTAINER", value: totalC.toLocaleString("id-ID"), sub: `${((totalC / totalToday) * 100).toFixed(1)}% dari total`, delta: "+9.1%", up: true, icon: Container, lime: true },
-          { label: "EMPTY", value: totalE.toLocaleString("id-ID"), sub: `${((totalE / totalToday) * 100).toFixed(1)}% dari total`, delta: "+18.7%", up: true, icon: Truck, amber: true },
-          { label: "AVG LATENCY", value: `${metrics.latency}ms`, sub: "simulated edge inference", delta: "-4ms", up: false, icon: Timer },
+          { label: "TRUCKS / 24H", value: totals.total.toLocaleString("id-ID"), sub: "semua checkpoint", delta: "+12.4%", up: true, icon: Truck },
+          { label: "CONTAINER", value: totals.container.toLocaleString("id-ID"), sub: `${((totals.container / (totals.total || 1)) * 100).toFixed(1)}% dari total`, delta: "+9.1%", up: true, icon: Container, lime: true },
+          { label: "EMPTY", value: totals.empty.toLocaleString("id-ID"), sub: `${((totals.empty / (totals.total || 1)) * 100).toFixed(1)}% dari total`, delta: "+18.7%", up: true, icon: Truck, amber: true },
+          { label: "MEDIAN LATENCY", value: latencyLabel(medianLatency), sub: "simulated IN inference", delta: "-4ms", up: false, icon: Timer },
           { label: "GPU UTIL", value: `${metrics.gpu}%`, sub: `VRAM ${metrics.vram.toFixed(1)} GB`, delta: "VRAM 78%", up: true, icon: Gauge },
           { label: "ACTIVE ALERTS", value: String(alerts.filter(a => !a.ack).length), sub: "1 HIGH • 1 MED • 1 LOW", delta: "perlu ack", up: true, icon: AlertTriangle, red: true },
         ].map((k, i) => (
@@ -339,11 +335,10 @@ export default function App() {
         <div className="col-span-12 space-y-2 lg:col-span-3">
           {/* Flow counters */}
           <div className="overflow-hidden rounded-lg border border-[#1c2a21] bg-[#0b100d]">
-            <PanelHead icon={TrendingUp} title="FLOW COUNTERS" sub="per checkpoint • split container / empty" right={<Chip tone="lime">HARI INI</Chip>} />
+            <PanelHead icon={TrendingUp} title="FLOW COUNTERS" sub="per checkpoint • by load class" right={<Chip tone="lime">24 JAM</Chip>} />
             <div className="space-y-3 p-3">
               {flowRows.map(r => {
-                const tot = r.c + r.e;
-                const pctC = (r.c / tot) * 100;
+                const pct = (count: number) => (count / (r.total || 1)) * 100;
                 return (
                   <div key={r.name} className="rounded-md border border-[#16211a] bg-[#0e1511] p-2.5">
                     <div className="flex items-center justify-between">
@@ -354,39 +349,42 @@ export default function App() {
                       <span className={`font-mono text-[9px] font-bold ${r.delta.startsWith("-") ? "text-red-300" : "text-lime-300"}`}>{r.delta}</span>
                     </div>
                     <div className="mt-2 flex h-2.5 overflow-hidden rounded-full bg-[#1a2620]">
-                      <div className="bg-lime-400" style={{ width: `${pctC}%` }} />
-                      <div className="bg-amber-400" style={{ width: `${100 - pctC}%` }} />
+                      <div className="bg-lime-400" style={{ width: `${pct(r.container)}%` }} />
+                      <div className="bg-amber-400" style={{ width: `${pct(r.empty)}%` }} />
+                      <div className="bg-zinc-500" style={{ width: `${pct(r.ambiguous)}%` }} />
                     </div>
-                    <div className="mt-2 flex items-center justify-between font-mono text-[10px]">
-                      <span className="text-lime-300">■ CONT <b className="text-white">{r.c}</b></span>
-                      <span className="text-amber-300">■ EMPTY <b className="text-white">{r.e}</b></span>
-                      <span className="text-zinc-500">TOT <b className="text-zinc-200">{tot}</b></span>
+                    <div className="mt-2 flex flex-wrap items-center justify-between font-mono text-[10px]">
+                      <span className="text-lime-300">■ CONT <b className="text-white">{r.container}</b></span>
+                      <span className="text-amber-300">■ EMPTY <b className="text-white">{r.empty}</b></span>
+                      {r.ambiguous > 0 && <span className="text-zinc-400">■ AMB <b className="text-white">{r.ambiguous}</b></span>}
+                      <span className="text-zinc-500">TOT <b className="text-zinc-200">{r.total}</b></span>
                     </div>
                   </div>
                 );
               })}
               <div className="flex items-center justify-between rounded bg-[#16211a] px-2.5 py-2 font-mono text-[10px]">
                 <span className="text-zinc-400">TOTAL MASUK vs KELUAR</span>
-                <span><b className="text-lime-300">{flow.in.c + flow.in.e}</b> <span className="text-zinc-500">in</span> / <b className="text-amber-300">{flow.out.c + flow.out.e}</b> <span className="text-zinc-500">out</span></span>
+                <span><b className="text-lime-300">{inbound}</b> <span className="text-zinc-500">in</span> / <b className="text-amber-300">{outbound}</b> <span className="text-zinc-500">out</span></span>
               </div>
             </div>
           </div>
 
           {/* Hourly chart */}
           <div className="overflow-hidden rounded-lg border border-[#1c2a21] bg-[#0b100d]">
-            <PanelHead icon={Activity} title="FLOW PER HOUR" sub="stacked • container + empty • live" right={<span className="flex gap-2 font-mono text-[8px]"><span className="text-lime-300">■ CONT</span><span className="text-amber-300">■ EMPTY</span></span>} />
+            <PanelHead icon={Activity} title="FLOW PER HOUR" sub="stacked • by load class • today WIB" right={<span className="flex gap-2 font-mono text-[8px]"><span className="text-lime-300">■ CONT</span><span className="text-amber-300">■ EMPTY</span>{hourly.some(hour => hour.ambiguous > 0) && <span className="text-zinc-400">■ AMB</span>}</span>} />
             <div className="p-3 pt-5">
               <div className="flex h-28 items-end gap-[3px]">
-                {hourly.map(d => (
-                  <div key={d.h} className="relative flex h-full flex-1 flex-col justify-end" title={`${d.h}:00 — Cont ${d.c} • Empty ${d.e}`}>
-                    <div className="w-full rounded-t-sm bg-amber-400/90" style={{ height: `${(d.e / maxHour) * 100}%` }} />
-                    <div className="w-full bg-lime-400" style={{ height: `${(d.c / maxHour) * 100}%` }} />
-                    {d.h === "14" && <span className="absolute left-1/2 -translate-x-1/2 rounded bg-white px-1 font-mono text-[7px] font-bold text-black" style={{ bottom: `calc(${((d.c + d.e) / maxHour) * 100}% + 2px)` }}>NOW</span>}
+                {hourly.map((d, hour) => (
+                  <div key={hour} className="relative flex h-full flex-1 flex-col justify-end" title={`${hourLabel(hour)}:00 — Cont ${d.container} • Empty ${d.empty} • Amb ${d.ambiguous}`}>
+                    {d.ambiguous > 0 && <div className="w-full rounded-t-sm bg-zinc-500" style={{ height: `${(d.ambiguous / (maxHour || 1)) * 100}%` }} />}
+                    <div className="w-full rounded-t-sm bg-amber-400/90" style={{ height: `${(d.empty / (maxHour || 1)) * 100}%` }} />
+                    <div className="w-full bg-lime-400" style={{ height: `${(d.container / (maxHour || 1)) * 100}%` }} />
+                    {hour === nowHour && <span className="absolute left-1/2 -translate-x-1/2 rounded bg-white px-1 font-mono text-[7px] font-bold text-black" style={{ bottom: `calc(${(d.total / (maxHour || 1)) * 100}% + 2px)` }}>NOW</span>}
                   </div>
                 ))}
               </div>
               <div className="mt-1 flex justify-between font-mono text-[8px] text-zinc-600"><span>00</span><span>04</span><span>08</span><span>12</span><span>16</span><span>20</span><span>23</span></div>
-              <div className="mt-2 flex justify-between font-mono text-[9px] text-zinc-500"><span>Peak 09:00 • 102 truck/jam</span><span className="text-lime-300">▲ live +1</span></div>
+              <div className="mt-2 flex justify-between font-mono text-[9px] text-zinc-500"><span>Peak {hourLabel(peakHour)}:00 • {maxHour} truck/jam</span><span className="text-lime-300">{paused ? "PAUSED" : "▲ live"}</span></div>
             </div>
           </div>
 
@@ -395,16 +393,16 @@ export default function App() {
             <PanelHead icon={Radio} title="SYNTHETIC EVENT FEED" sub="deteksi simulasi • klik untuk review" right={<span className={`flex items-center gap-1 font-mono text-[8px] ${paused ? "text-zinc-400" : "text-lime-300"}`}><span className={`h-1.5 w-1.5 rounded-full ${paused ? "bg-zinc-500" : "bg-lime-400 pulse-dot"}`} /> {paused ? "PAUSED" : "SIMULATED"}</span>} />
             <div className="max-h-[340px] space-y-1.5 overflow-y-auto p-2">
               {events.map(ev => (
-                <button key={ev.id} onClick={() => { setReviewIdx(i => i + 1); showToast(`→ Review ${ev.cp} • ${ev.label}`); }} className="slide-in flex w-full items-center gap-2 rounded-md border border-[#16211a] bg-[#0e1511] p-1.5 text-left hover:border-lime-400/40">
+                <button key={ev.id} onClick={() => { setReviewIdx(i => i + 1); showToast(`→ Review ${ev.cameraId} • ${ev.loadClass}`); }} className="slide-in flex w-full items-center gap-2 rounded-md border border-[#16211a] bg-[#0e1511] p-1.5 text-left hover:border-lime-400/40">
                   <div className="relative h-10 w-14 shrink-0 overflow-hidden rounded"><SyntheticFeed compact /></div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className={`rounded px-1 py-px font-mono text-[8px] font-extrabold ${ev.label === "truck_container" ? "bg-lime-400 text-black" : "bg-amber-400 text-black"}`}>{ev.label === "truck_container" ? "CONTAINER" : "EMPTY"}</span>
-                      <span className="font-mono text-[8px] text-zinc-500">{ev.cp} • {ev.dir}</span>
-                      <span className="ml-auto font-mono text-[8px] text-zinc-500">{ev.time}</span>
+                      <span className={`rounded px-1 py-px font-mono text-[8px] font-extrabold ${ev.loadClass === "container" ? "bg-lime-400 text-black" : ev.loadClass === "empty" ? "bg-amber-400 text-black" : "bg-zinc-500 text-white"}`}>{ev.loadClass.toUpperCase()}</span>
+                      <span className="font-mono text-[8px] text-zinc-500" title={`Area ${ev.areaId}`}>{ev.cameraId} • {ev.direction === "inbound" ? "IN" : "OUT"}</span>
+                      <span className="ml-auto font-mono text-[8px] text-zinc-500">{eventTime.format(ev.occurredAtMs)}</span>
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 font-mono text-[9px] text-zinc-400">
-                      <span>plat <b className="text-zinc-200">{ev.plate}</b></span><span>conf <b className="text-lime-300">{ev.conf.toFixed(2)}</b></span>
+                      <span>plat <b className="text-zinc-200">{ev.plateLabel}</b></span><span>conf <b className="text-lime-300">{ev.confidence.toFixed(2)}</b></span>
                     </div>
                   </div>
                   <ChevronRight size={12} className="shrink-0 text-zinc-600" />
@@ -430,7 +428,7 @@ export default function App() {
             </div>
           </div>
 
-          <CameraPanel name="IN" stream="stream://checkpoint-in" fps={metrics.inFps} latency={metrics.latency} cpu={metrics.cpu} gpu={metrics.gpu} paused={paused} large
+          <CameraPanel name="IN" stream={SYNTHETIC_STREAM_LABELS.In} fps={cameras.In.decodeFps} latency={medianLatency} cpu={metrics.cpu} gpu={metrics.gpu} paused={paused} wib={wib} large
             boxes={<>
               <DetBox x={8} y={38} w={22} h={34} label="truck_container" conf={0.96} id="00942" drift />
               <DetBox x={36} y={30} w={20} h={30} label="truck_container" conf={0.93} id="00938" />
@@ -440,13 +438,13 @@ export default function App() {
             </>} />
 
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-            <CameraPanel name="OUT" stream="stream://checkpoint-out" fps={metrics.outFps} latency={metrics.latency + 6} cpu={metrics.cpu + 3} gpu={metrics.gpu - 2} paused={paused}
+            <CameraPanel name="OUT" stream={SYNTHETIC_STREAM_LABELS.Out} fps={cameras.Out.decodeFps} latency={cameras.Out.latency.medianMs} cpu={metrics.cpu + 3} gpu={metrics.gpu - 2} paused={paused}
               boxes={<>
                 <DetBox x={12} y={34} w={24} h={36} label="truck_empty" conf={0.88} id="00897" drift />
                 <DetBox x={48} y={28} w={22} h={32} label="truck_container" conf={0.94} id="00912" />
                 <DetBox x={76} y={44} w={16} h={26} label="truck_container" conf={0.86} id="00927" drift />
               </>} />
-            <CameraPanel name="BUFFER PTZ" stream="stream://buffer-ptz" fps={metrics.bufFps} latency={metrics.latency + 11} cpu={metrics.cpu - 2} gpu={metrics.gpu - 5} paused={paused}
+            <CameraPanel name="BUFFER PTZ" stream={SYNTHETIC_STREAM_LABELS["Buffer PTZ"]} fps={cameras["Buffer PTZ"].decodeFps} latency={cameras["Buffer PTZ"].latency.medianMs} cpu={metrics.cpu - 2} gpu={metrics.gpu - 5} paused={paused}
               badge={<Chip tone={ptzStatus.tone}>{ptzStatus.label} • {ptzAngle}°</Chip>}
               boxes={<>
                 <DetBox x={10} y={40} w={26} h={34} label="truck_container" conf={0.92} id="00881" drift />
@@ -464,7 +462,7 @@ export default function App() {
               <span className="text-zinc-500">label • confidence • track ID</span>
             </div>
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[#1c2a21] bg-[#0b100d] px-3 py-2">
-              <span className="flex items-center gap-1.5 font-mono text-[9px] text-zinc-400"><ScanLine size={12} className="text-lime-400" /> PTZ BUFFER: ref 142° → <b className="text-white">{ptzAngle}°</b> (Δ {ptzDelta}°)</span>
+              <span className="flex items-center gap-1.5 font-mono text-[9px] text-zinc-400"><ScanLine size={12} className="text-lime-400" /> PTZ BUFFER: ref {PTZ_REFERENCE_DEGREES}° → <b className="text-white">{ptzAngle}°</b> (Δ {ptzDelta}°)</span>
               <Chip tone={ptzStatus.tone}>{ptzStatus.label}</Chip>
             </div>
           </div>
@@ -474,20 +472,16 @@ export default function App() {
         <div className="col-span-12 space-y-2 lg:col-span-3">
           {/* Health */}
           <div className="overflow-hidden rounded-lg border border-[#1c2a21] bg-[#0b100d]">
-            <PanelHead icon={Activity} title="SYSTEM HEALTH" sub="synthetic streams • GPU/VRAM • CPU" right={<Chip tone="amber">1 DEGRADED</Chip>} />
+            <PanelHead icon={Activity} title="SYSTEM HEALTH" sub="synthetic streams • GPU/VRAM • CPU" right={<Chip tone="amber">{CAMERA_IDS.filter(id => cameras[id].state === "degraded").length} DEGRADED</Chip>} />
             <div className="space-y-3 p-3">
               <div>
                 <div className="mb-1.5 flex items-center justify-between font-mono text-[9px]"><span className="text-zinc-400">MOCK STREAMS</span><span className="text-zinc-500">fps • bitrate • dropped</span></div>
-                {[
-                  { n: "In", fps: metrics.inFps, br: "6.8 Mbps", dr: 3, ok: true },
-                  { n: "Out", fps: metrics.outFps, br: `${metrics.outBitrate.toFixed(1)} Mbps`, dr: metrics.dropped, ok: false },
-                  { n: "Buffer PTZ", fps: metrics.bufFps, br: "5.9 Mbps", dr: 5, ok: true },
-                ].map(s => (
-                  <div key={s.n} className="mb-1 flex items-center gap-2 rounded bg-[#0e1511] px-2 py-1.5 font-mono text-[9px]">
-                    <span className={`h-1.5 w-1.5 rounded-full ${s.ok ? "bg-lime-400" : "bg-amber-400 blink"}`} />
-                    <span className="w-16 font-bold text-zinc-200">{s.n}</span>
-                    <span className="text-lime-300">{s.fps.toFixed(1)}fps</span><span className="text-zinc-400">{s.br}</span>
-                    <span className={`ml-auto ${s.dr > 10 ? "text-amber-300" : "text-zinc-500"}`}>drop {s.dr}</span>
+                {CAMERA_IDS.map(id => cameras[id]).map(s => (
+                  <div key={s.cameraId} className="mb-1 flex items-center gap-2 rounded bg-[#0e1511] px-2 py-1.5 font-mono text-[9px]">
+                    <span title={s.state} className={`h-1.5 w-1.5 rounded-full bg-current ${healthColors[s.state]} ${s.state === "degraded" ? "blink" : ""}`} />
+                    <span className="w-16 font-bold text-zinc-200">{s.cameraId}</span>
+                    <span className="text-lime-300">{s.decodeFps.toFixed(1)}fps</span><span className="text-zinc-400">{s.bitrateMbps.toFixed(1)} Mbps</span>
+                    <span className={`ml-auto ${s.droppedFrames > 10 ? "text-amber-300" : "text-zinc-500"}`}>drop {s.droppedFrames}</span>
                   </div>
                 ))}
               </div>
@@ -506,7 +500,7 @@ export default function App() {
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-1.5 font-mono text-center text-[9px]">
-                <div className="rounded bg-[#0e1511] py-1.5"><div className="text-zinc-500">INFER</div><div className="text-[11px] font-bold text-white">{metrics.latency}ms</div></div>
+                <div className="rounded bg-[#0e1511] py-1.5"><div className="text-zinc-500">INFER</div><div className="text-[11px] font-bold text-white">{latencyLabel(medianLatency)}</div></div>
                 <div className="rounded bg-[#0e1511] py-1.5"><div className="text-zinc-500">QUEUE</div><div className="text-[11px] font-bold text-white">12</div></div>
                 <div className="rounded bg-[#0e1511] py-1.5"><div className="text-zinc-500">UPTIME</div><div className="text-[11px] font-bold text-lime-300">14d 6h</div></div>
               </div>
@@ -528,16 +522,16 @@ export default function App() {
                   <span className="absolute right-1 top-1/2 -translate-y-1/2 font-mono text-[7px] text-zinc-500">90°</span>
                 </div>
                 <div className="min-w-0 flex-1 space-y-1.5 font-mono text-[10px]">
-                  <div className="flex justify-between"><span className="text-zinc-500">Referensi</span><b className="text-zinc-200">142°</b></div>
+                  <div className="flex justify-between"><span className="text-zinc-500">Referensi</span><b className="text-zinc-200">{PTZ_REFERENCE_DEGREES}°</b></div>
                   <div className="flex justify-between"><span className="text-zinc-500">Saat ini</span><b className="text-lime-300">{ptzAngle}°</b></div>
-                  <div className="flex justify-between"><span className="text-zinc-500">Delta</span><b className={ptzDelta <= 3 ? "text-lime-300" : ptzDelta <= 15 ? "text-amber-300" : "text-red-300"}>{ptzDelta}°</b></div>
+                  <div className="flex justify-between"><span className="text-zinc-500">Delta</span><b className={ptzState === "reference-valid" ? "text-lime-300" : ptzDelta <= 15 ? "text-amber-300" : "text-red-300"}>{ptzDelta}°</b></div>
                   <div className="flex justify-between"><span className="text-zinc-500">Zoom</span><b className="text-zinc-200">4.2×</b></div>
                 </div>
               </div>
               <input type="range" aria-label="Buffer PTZ angle in degrees" min={0} max={360} value={ptzAngle} onChange={e => setPtzAngle(Number(e.target.value))} className="mt-3 w-full" />
-              <div className="mt-1 flex justify-between font-mono text-[8px] text-zinc-600"><span>0°</span><span className="text-lime-400">▲ ref 142°</span><span>360°</span></div>
+              <div className="mt-1 flex justify-between font-mono text-[8px] text-zinc-600"><span>0°</span><span className="text-lime-400">▲ ref {PTZ_REFERENCE_DEGREES}°</span><span>360°</span></div>
               <div className="mt-2 grid grid-cols-3 gap-1.5">
-                {[["Gate", 142], ["Buffer", 218], ["Yard", 305]].map(([n, a]) => (
+                {[["Gate", PTZ_REFERENCE_DEGREES], ["Buffer", 218], ["Yard", 305]].map(([n, a]) => (
                   <button key={n as string} onClick={() => { setPtzAngle(a as number); showToast(`PTZ → ${n} ${a}°`); }} className={`rounded border py-1.5 font-mono text-[9px] font-bold ${ptzAngle === a ? "border-lime-400 bg-lime-400/15 text-lime-300" : "border-[#24352b] bg-[#0e1511] text-zinc-400 hover:text-white"}`}>{n} {a}°</button>
                 ))}
               </div>

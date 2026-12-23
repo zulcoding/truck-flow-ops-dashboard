@@ -15,7 +15,7 @@ invariant total = container + empty + ambiguous).
    stream URLs, synthetic label), build + CI green. [Sol High, Astra Max review]
 2. Data contract: typed event/health/coverage model matching spec v2.1
    (crossing event per area+direction, PTZ state, coverage, latency fields);
-   synthetic feed generator behind the contract; unit tests.
+   synthetic feed generator behind the contract; unit tests. **Implemented.**
 3. Overlay controls: per-camera/global toggles (boxes, labels, line, ROI,
    per-area), PTZ-invalid overlay state, direction colors.
 4. Review queue UI: manual/auto modes, approve/reject/relabel, keyboard
