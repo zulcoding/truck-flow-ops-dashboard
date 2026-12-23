@@ -14,6 +14,7 @@ import { sampleCrossingWindow } from "./data/crossingWindow.ts";
 import { simulationElapsedMs, toggleSimulationPause, type SimulationClock } from "./data/simulationClock.ts";
 import { CROSSING_INTERVAL_MS, HEALTH_INTERVAL_MS, SYNTHETIC_STREAM_LABELS, createSyntheticFeed } from "./data/syntheticFeed.ts";
 import { HOUR_MS, aggregateWibDay, wibDayStartMs } from "./data/wib.ts";
+import { ShadowDashboard } from "./ShadowDashboard.tsx";
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
@@ -137,8 +138,26 @@ function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large
   );
 }
 
-/* ================= APP ================= */
 export default function App() {
+  const [view, setView] = useState<"shadow" | "synthetic">("shadow");
+  const page = new URL(window.location.href);
+
+  return (
+    <>
+      <nav aria-label="Dashboard views" className="flex flex-wrap gap-2 border-b border-[#24352b] bg-[#0e1511] px-3 py-2 sm:px-6">
+        {([["shadow", "Shadow monitoring"], ["synthetic", "Synthetic demo"]] as const).map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={view === id} onClick={() => setView(id)} className={`rounded border px-3 py-1.5 text-sm font-bold ${view === id ? "border-cyan-400/50 bg-cyan-400/15 text-cyan-100" : "border-[#24352b] text-zinc-300 hover:text-white"}`}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      {view === "shadow" ? <ShadowDashboard shadowUrl={page.searchParams.get("shadow")} pageUrl={page.href} /> : <SyntheticDashboard />}
+    </>
+  );
+}
+
+/* ================= SYNTHETIC DASHBOARD ================= */
+function SyntheticDashboard() {
   const [threshold, setThreshold] = useState(0.82);
   const [reviewIdx, setReviewIdx] = useState(0);
   const [counts, setCounts] = useState({ approved: 1247, rejected: 89, relabeled: 156 });
