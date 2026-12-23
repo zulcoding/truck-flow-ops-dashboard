@@ -122,7 +122,7 @@ function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large
           <span className="rounded bg-[#16211a] px-1.5 py-0.5 text-zinc-300"><b className="text-cyan-300">{latency.toFixed(0)}ms</b> LAT</span>
           <span className="hidden rounded bg-[#16211a] px-1.5 py-0.5 text-zinc-300 md:inline">CPU <b className="text-zinc-100">{cpu.toFixed(0)}%</b></span>
           <span className="hidden rounded bg-[#16211a] px-1.5 py-0.5 text-zinc-300 md:inline">GPU <b className="text-zinc-100">{gpu.toFixed(0)}%</b></span>
-          <button className="rounded bg-[#16211a] p-1 text-zinc-400 hover:text-white"><Maximize2 size={11} /></button>
+          <button aria-label={`Maximize ${name} camera panel`} className="rounded bg-[#16211a] p-1 text-zinc-400 hover:text-white"><Maximize2 size={11} /></button>
         </div>
       </div>
       <div className={`scanlines relative overflow-hidden bg-black ${large ? "aspect-[16/7.2]" : "aspect-[16/8.2]"}`}>
@@ -245,6 +245,7 @@ export default function App() {
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing) return;
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
       const k = e.key.toLowerCase();
       if (k === "a") doReview("approve");
@@ -267,7 +268,7 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#050807] text-zinc-200">
+    <div className={`min-h-screen bg-[#050807] text-zinc-200${paused ? " demo-paused" : ""}`}>
       {/* ===== HEADER ===== */}
       <header className="sticky top-0 z-40 border-b border-[#1c2a21] bg-[#070b08]/95 backdrop-blur">
         <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2">
@@ -288,7 +289,7 @@ export default function App() {
             </div>
             <Chip tone="lime"><Cpu size={10} /> GPU • {metrics.temp}°C • {metrics.gpu}%</Chip>
             <Chip tone="cyan"><Layers size={10} /> MODEL {modelVer}</Chip>
-            <button className="relative rounded border border-[#24352b] bg-[#0e1511] p-2 text-zinc-300 hover:text-white">
+            <button aria-label={`Active alerts: ${alerts.filter(a => !a.ack).length}`} className="relative rounded border border-[#24352b] bg-[#0e1511] p-2 text-zinc-300 hover:text-white">
               <Bell size={14} /><span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 font-mono text-[8px] font-bold text-white">{alerts.filter(a => !a.ack).length}</span>
             </button>
             <button onClick={() => setPaused(p => !p)} className={`flex items-center gap-1.5 rounded px-3 py-2 font-mono text-[10px] font-bold ${paused ? "bg-lime-400 text-black" : "bg-[#16211a] text-zinc-200 border border-[#24352b]"}`}>
@@ -374,13 +375,13 @@ export default function App() {
           {/* Hourly chart */}
           <div className="overflow-hidden rounded-lg border border-[#1c2a21] bg-[#0b100d]">
             <PanelHead icon={Activity} title="FLOW PER HOUR" sub="stacked • container + empty • live" right={<span className="flex gap-2 font-mono text-[8px]"><span className="text-lime-300">■ CONT</span><span className="text-amber-300">■ EMPTY</span></span>} />
-            <div className="p-3">
+            <div className="p-3 pt-5">
               <div className="flex h-28 items-end gap-[3px]">
                 {hourly.map(d => (
-                  <div key={d.h} className="group relative flex flex-1 flex-col justify-end" title={`${d.h}:00 — Cont ${d.c} • Empty ${d.e}`}>
+                  <div key={d.h} className="relative flex h-full flex-1 flex-col justify-end" title={`${d.h}:00 — Cont ${d.c} • Empty ${d.e}`}>
                     <div className="w-full rounded-t-sm bg-amber-400/90" style={{ height: `${(d.e / maxHour) * 100}%` }} />
                     <div className="w-full bg-lime-400" style={{ height: `${(d.c / maxHour) * 100}%` }} />
-                    {d.h === "14" && <span className="absolute -top-4 left-1/2 -translate-x-1/2 rounded bg-white px-1 font-mono text-[7px] font-bold text-black">NOW</span>}
+                    {d.h === "14" && <span className="absolute left-1/2 -translate-x-1/2 rounded bg-white px-1 font-mono text-[7px] font-bold text-black" style={{ bottom: `calc(${((d.c + d.e) / maxHour) * 100}% + 2px)` }}>NOW</span>}
                   </div>
                 ))}
               </div>
@@ -533,7 +534,7 @@ export default function App() {
                   <div className="flex justify-between"><span className="text-zinc-500">Zoom</span><b className="text-zinc-200">4.2×</b></div>
                 </div>
               </div>
-              <input type="range" min={0} max={360} value={ptzAngle} onChange={e => setPtzAngle(Number(e.target.value))} className="mt-3 w-full" />
+              <input type="range" aria-label="Buffer PTZ angle in degrees" min={0} max={360} value={ptzAngle} onChange={e => setPtzAngle(Number(e.target.value))} className="mt-3 w-full" />
               <div className="mt-1 flex justify-between font-mono text-[8px] text-zinc-600"><span>0°</span><span className="text-lime-400">▲ ref 142°</span><span>360°</span></div>
               <div className="mt-2 grid grid-cols-3 gap-1.5">
                 {[["Gate", 142], ["Buffer", 218], ["Yard", 305]].map(([n, a]) => (
@@ -578,8 +579,8 @@ export default function App() {
           } />
           {/* threshold */}
           <div className="flex flex-wrap items-center gap-3 border-b border-[#16211a] bg-[#0e1511] px-3 py-2">
-            <span className="flex items-center gap-1.5 font-mono text-[9px] text-zinc-400"><Brain size={12} className="text-cyan-300" /> CONSENSUS THRESHOLD</span>
-            <input type="range" min={0.5} max={0.98} step={0.01} value={threshold} onChange={e => setThreshold(Number(e.target.value))} className="w-40" />
+            <label htmlFor="consensus-threshold" className="flex items-center gap-1.5 font-mono text-[9px] text-zinc-400"><Brain size={12} className="text-cyan-300" /> CONSENSUS THRESHOLD</label>
+            <input id="consensus-threshold" type="range" min={0.5} max={0.98} step={0.01} value={threshold} onChange={e => setThreshold(Number(e.target.value))} className="w-40" />
             <span className="rounded bg-cyan-400/15 border border-cyan-400/30 px-2 py-0.5 font-mono text-[11px] font-bold text-cyan-300">{threshold.toFixed(2)}</span>
             <span className="font-mono text-[9px] text-zinc-500">≥ threshold + model agreement → <b className="text-lime-300">AUTO-APPROVE</b> • di bawah → <b className="text-amber-300">MANUAL QUEUE</b></span>
             <span className="ml-auto hidden items-center gap-1 font-mono text-[9px] text-zinc-500 md:flex"><Keyboard size={12} /> A approve • R reject • L relabel • J/K pindah</span>
@@ -724,7 +725,7 @@ export default function App() {
             <div className="rounded-md border border-[#16211a] bg-[#0e1511] p-2.5">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 font-mono text-[9px] font-bold tracking-wider text-zinc-400"><CalendarClock size={12} className="text-cyan-300" /> SCHEDULE SELF-TRAINING</span>
-                <button onClick={() => setScheduleOn(s => !s)} className={`relative h-5 w-9 rounded-full ${scheduleOn ? "bg-lime-400" : "bg-[#24352b]"}`}><span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${scheduleOn ? "left-[18px]" : "left-0.5"}`} /></button>
+                <button aria-label="Schedule self-training" aria-pressed={scheduleOn} onClick={() => setScheduleOn(s => !s)} className={`relative h-5 w-9 rounded-full ${scheduleOn ? "bg-lime-400" : "bg-[#24352b]"}`}><span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${scheduleOn ? "left-[18px]" : "left-0.5"}`} /></button>
               </div>
               <div className="mt-2 space-y-1.5 font-mono text-[10px]">
                 <div className="flex justify-between"><span className="text-zinc-500">Cron</span><b className="text-zinc-200">0 2 * * * (02:00 WIB)</b></div>

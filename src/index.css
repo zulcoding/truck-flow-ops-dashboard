@@ -34,6 +34,9 @@ body { font-family: var(--font-sans); }
 @keyframes box-drift2 { 0%,100%{transform:translate(0,0)} 50%{transform:translate(-4px,2px)} }
 .box-drift2 { animation: box-drift2 5s ease-in-out infinite; }
 
-input[type="range"] { -webkit-appearance: none; appearance: none; height: 4px; border-radius: 2px; background: #1e2b24; outline: none; }
+.demo-paused :is(.ticker-track, .box-drift, .box-drift2, .blink) { animation-play-state: paused; }
+
+:where(button, input[type="range"]):focus-visible { outline: 2px solid #bef264; outline-offset: 2px; }
+input[type="range"] { -webkit-appearance: none; appearance: none; height: 4px; border-radius: 2px; background: #1e2b24; }
 input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #a3e635; border: 2px solid #050807; cursor: pointer; box-shadow: 0 0 0 1px #a3e635; }
 input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #a3e635; border: 2px solid #050807; cursor: pointer; }
