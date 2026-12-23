@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+html, body { background: #050807; }
+body { font-family: var(--font-sans); }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: #0a0f0d; }
+::-webkit-scrollbar-thumb { background: #24352b; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #365040; }
+
+.scanlines::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.12) 3px);
+  opacity: .5;
+}
+.synthetic-feed {
+  background-color: #0b1415;
+  background-image:
+    linear-gradient(rgba(125, 211, 252, 0.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(125, 211, 252, 0.12) 1px, transparent 1px),
+    linear-gradient(150deg, #19393b, #12232a 55%, #080e13);
+  background-size: 24px 24px, 24px 24px, 100% 100%;
+}
+@keyframes blink { 0%,100%{opacity:1} 50%{opacity:.25} }
+.blink { animation: blink 1.2s steps(1) infinite; }
+@keyframes pulse-dot { 0%{box-shadow:0 0 0 0 rgba(163,230,53,.6)} 70%{box-shadow:0 0 0 6px rgba(163,230,53,0)} 100%{box-shadow:0 0 0 0 rgba(163,230,53,0)} }
+.pulse-dot { animation: pulse-dot 1.8s infinite; }
+@keyframes slide-in { from{opacity:0; transform:translateY(-6px)} to{opacity:1; transform:translateY(0)} }
+.slide-in { animation: slide-in .35s ease both; }
+@keyframes ticker { from{transform:translateX(0)} to{transform:translateX(-50%)} }
+.ticker-track { animation: ticker 36s linear infinite; }
+@keyframes box-drift { 0%,100%{transform:translate(0,0)} 50%{transform:translate(3px,-2px)} }
+.box-drift { animation: box-drift 4s ease-in-out infinite; }
+@keyframes box-drift2 { 0%,100%{transform:translate(0,0)} 50%{transform:translate(-4px,2px)} }
+.box-drift2 { animation: box-drift2 5s ease-in-out infinite; }
+
+input[type="range"] { -webkit-appearance: none; appearance: none; height: 4px; border-radius: 2px; background: #1e2b24; outline: none; }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #a3e635; border: 2px solid #050807; cursor: pointer; box-shadow: 0 0 0 1px #a3e635; }
+input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #a3e635; border: 2px solid #050807; cursor: pointer; }
