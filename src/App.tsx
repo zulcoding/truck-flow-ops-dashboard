@@ -8,18 +8,17 @@ import {
 } from "lucide-react";
 import {
   CAMERA_IDS, PTZ_REFERENCE_DEGREES, PTZ_TOLERANCE_DEGREES, aggregateCrossings, ptzStateForAngle,
-  type CameraId, type CrossingEvent, type HealthState,
+  type CameraId, type HealthState,
 } from "./data/contract.ts";
-import {
-  CROSSING_INTERVAL_MS, DAY_MS, HEALTH_INTERVAL_MS, HOUR_MS, SYNTHETIC_STREAM_LABELS,
-  WIB_OFFSET_MS, createSyntheticFeed,
-} from "./data/syntheticFeed.ts";
+import { simulationElapsedMs, toggleSimulationPause, type SimulationClock } from "./data/simulationClock.ts";
+import { CROSSING_INTERVAL_MS, HEALTH_INTERVAL_MS, SYNTHETIC_STREAM_LABELS, createSyntheticFeed } from "./data/syntheticFeed.ts";
+import { DAY_MS, HOUR_MS, aggregateWibDay, wibDayStartMs } from "./data/wib.ts";
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
-const wibHour = (timestamp: number) => Math.floor(((timestamp + WIB_OFFSET_MS) % DAY_MS) / HOUR_MS);
 const hourLabel = (hour: number) => String(hour).padStart(2, "0");
 const eventTime = new Intl.DateTimeFormat("id-ID", { timeZone: "Asia/Jakarta", timeStyle: "medium", hour12: false });
+const demoDate = new Intl.DateTimeFormat("id-ID", { timeZone: "Asia/Jakarta", weekday: "short", day: "2-digit", month: "short", year: "numeric" });
 const latencyLabel = (ms: number | null) => ms === null ? "—" : `${ms}ms`;
 const healthColors: Record<HealthState, string> = { ok: "text-lime-400", degraded: "text-amber-300", down: "text-red-300", "no-data": "text-zinc-400" };
 
@@ -37,14 +36,6 @@ const REVIEW_ITEMS: ReviewItem[] = [
   { id: "RV-8847", cp: "In", time: "14:19:22 WIB", track: "TRK-00905", modelA: "truck_container", modelAConf: 0.58, modelB: "truck_container", modelBConf: 0.55, proposed: "truck_container", agree: true, plate: "DEMO-07" },
   { id: "RV-8848", cp: "Buffer PTZ", time: "14:18:49 WIB", track: "TRK-00897", modelA: "truck_empty", modelAConf: 0.67, modelB: "truck_container", modelBConf: 0.71, proposed: "truck_container", agree: false, plate: "DEMO-08" },
 ];
-
-function useClock() {
-  const [now, setNow] = useState(new Date());
-  useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t); }, []);
-  const wib = now.toLocaleTimeString("id-ID", { timeZone: "Asia/Jakarta", hour12: false });
-  const date = now.toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta", weekday: "short", day: "2-digit", month: "short", year: "numeric" });
-  return { wib, date };
-}
 
 /* ---------- small components ---------- */
 function PanelHead({ icon: Icon, title, sub, right }: { icon: any; title: string; sub?: string; right?: React.ReactNode }) {
@@ -104,11 +95,10 @@ function SyntheticFeed({ compact = false }: { compact?: boolean }) {
   );
 }
 
-function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large = false, paused }: {
+function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large = false, paused, wib }: {
   name: string; stream: string; fps: number; latency: number | null; cpu: number; gpu: number;
-  boxes: React.ReactNode; badge?: React.ReactNode; large?: boolean; paused: boolean;
+  boxes: React.ReactNode; badge?: React.ReactNode; large?: boolean; paused: boolean; wib?: string;
 }) {
-  const { wib } = useClock();
   return (
     <div className="overflow-hidden rounded-lg border border-[#1c2a21] bg-[#0b100d]">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1c2a21] bg-[#0e1511] px-2.5 py-1.5">
@@ -130,7 +120,7 @@ function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large
         <SyntheticFeed />
         <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-lime-300/50"><Crosshair size={22} /></div>
         {boxes}
-        <div className="absolute right-2 top-2 rounded bg-black/60 px-1.5 py-1 font-mono text-[8px] text-zinc-300">{large && `${wib} WIB • `}{paused ? "PAUSED" : "SIMULATED"}</div>
+        <div className="absolute right-2 top-2 rounded bg-black/60 px-1.5 py-1 font-mono text-[8px] text-zinc-300">{wib && `${wib} WIB • `}{paused ? "PAUSED" : "SIMULATED"}</div>
         {/* bottom detection strip */}
         <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-2">
           <div className="flex gap-1.5">
@@ -148,8 +138,6 @@ function CameraPanel({ name, stream, fps, latency, cpu, gpu, boxes, badge, large
 
 /* ================= APP ================= */
 export default function App() {
-  const { wib, date } = useClock();
-  const [paused, setPaused] = useState(false);
   const [ptzAngle, setPtzAngle] = useState(PTZ_REFERENCE_DEGREES + PTZ_TOLERANCE_DEGREES);
   const [threshold, setThreshold] = useState(0.82);
   const [reviewIdx, setReviewIdx] = useState(0);
@@ -167,47 +155,70 @@ export default function App() {
   ]);
 
   const [metrics, setMetrics] = useState({ cpu: 54, gpu: 71, vram: 12.4, temp: 62, power: 58 });
-  const [feed] = useState(() => createSyntheticFeed(42, Date.now()));
-  const [healthTick, setHealthTick] = useState(0);
+  const [{ feed, initialSampleMs }] = useState(() => {
+    const initialSampleMs = performance.now();
+    return { feed: createSyntheticFeed(42, Date.now()), initialSampleMs };
+  });
+  const [clock, setClock] = useState<SimulationClock>({ elapsedBeforeRunMs: 0, runningSinceMs: initialSampleMs });
+  const [sampleMs, setSampleMs] = useState(initialSampleMs);
   const [crossings, setCrossings] = useState({ tick: 0, events: feed.history });
+  const paused = clock.runningSinceMs === null;
+  const elapsedMs = simulationElapsedMs(clock, sampleMs);
+  const simulationMs = feed.startMs + Math.floor(elapsedMs);
+  const dayStartMs = wibDayStartMs(simulationMs);
+  const wib = eventTime.format(simulationMs);
+  const date = demoDate.format(simulationMs);
+  const healthTick = Math.floor(elapsedMs / HEALTH_INTERVAL_MS);
+  const crossingTick = Math.floor(elapsedMs / CROSSING_INTERVAL_MS);
   const ptzState = ptzStateForAngle(ptzAngle);
   const { cameras } = useMemo(() => feed.healthAt(healthTick, ptzState), [feed, healthTick, ptzState]);
   const medianLatency = cameras.In.latency.medianMs;
 
-  useEffect(() => {
-    if (paused) return;
-    const t = setInterval(() => {
-      setHealthTick(tick => tick + 1);
-      setMetrics(m => ({
-        cpu: clamp(Math.round(m.cpu + rnd(-4, 4)), 42, 68),
-        gpu: clamp(Math.round(m.gpu + rnd(-5, 5)), 58, 86),
-        vram: clamp(m.vram + rnd(-0.2, 0.2), 11.2, 13.4),
-        temp: clamp(Math.round(m.temp + rnd(-1, 1)), 58, 68),
-        power: clamp(Math.round(m.power + rnd(-2, 2)), 50, 66),
-      }));
-    }, HEALTH_INTERVAL_MS);
-    return () => clearInterval(t);
-  }, [paused]);
+  const togglePause = () => {
+    const nowMs = performance.now();
+    setClock(previous => toggleSimulationPause(previous, nowMs));
+    setSampleMs(nowMs);
+  };
 
-  const tickCrossings = useEffectEvent(() => {
+  useEffect(() => {
+    if (clock.runningSinceMs === null) return;
+    // Wake at the next clock, health, or crossing boundary without restarting tick intervals on resume.
+    const nextBoundary = (interval: number) => (Math.floor(elapsedMs / interval) + 1) * interval;
+    const nextMs = Math.min(nextBoundary(1000), nextBoundary(HEALTH_INTERVAL_MS), nextBoundary(CROSSING_INTERVAL_MS));
+    const delayMs = nextMs - simulationElapsedMs(clock, performance.now());
+    const timer = setTimeout(() => setSampleMs(performance.now()), Math.ceil(delayMs));
+    return () => clearTimeout(timer);
+  }, [clock, elapsedMs]);
+
+  useEffect(() => {
+    if (healthTick === 0) return;
+    setMetrics(m => ({
+      cpu: clamp(Math.round(m.cpu + rnd(-4, 4)), 42, 68),
+      gpu: clamp(Math.round(m.gpu + rnd(-5, 5)), 58, 86),
+      vram: clamp(m.vram + rnd(-0.2, 0.2), 11.2, 13.4),
+      temp: clamp(Math.round(m.temp + rnd(-1, 1)), 58, 68),
+      power: clamp(Math.round(m.power + rnd(-2, 2)), 50, 66),
+    }));
+  }, [healthTick]);
+
+  const tickCrossings = useEffectEvent((tick: number) => {
     setCrossings(previous => {
-      const tick = previous.tick + 1;
+      if (tick <= previous.tick) return previous;
       const cutoff = feed.startMs + tick * CROSSING_INTERVAL_MS - DAY_MS;
       const events = previous.events.filter(event => event.occurredAtMs >= cutoff);
-      return { tick, events: [...events, ...feed.crossingsAt(tick, ptzState)] };
+      // A delayed timer can skip ticks; only replay those still in the rolling window.
+      const firstTick = Math.max(previous.tick + 1, tick - Math.floor(DAY_MS / CROSSING_INTERVAL_MS));
+      for (let next = firstTick; next <= tick; next++) events.push(...feed.crossingsAt(next, ptzState));
+      return { tick, events };
     });
   });
 
   useEffect(() => {
-    if (paused) return;
-    const t = setInterval(() => tickCrossings(), CROSSING_INTERVAL_MS);
-    return () => clearInterval(t);
-  }, [paused]);
+    tickCrossings(crossingTick);
+  }, [crossingTick]);
 
-  const { totals, flow, hourly, inbound, outbound } = useMemo(() => {
+  const { totals, flow, inbound, outbound } = useMemo(() => {
     const events = crossings.events;
-    const hours = Array.from({ length: 24 }, (): CrossingEvent[] => []);
-    for (const event of events) hours[wibHour(event.occurredAtMs)].push(event);
     return {
       totals: aggregateCrossings(events),
       flow: {
@@ -215,11 +226,11 @@ export default function App() {
         out: aggregateCrossings(events.filter(event => event.cameraId === "Out")),
         buffer: aggregateCrossings(events.filter(event => event.cameraId === "Buffer PTZ")),
       },
-      hourly: hours.map(bucket => aggregateCrossings(bucket)),
       inbound: aggregateCrossings(events.filter(event => event.direction === "inbound")).total,
       outbound: aggregateCrossings(events.filter(event => event.direction === "outbound")).total,
     };
   }, [crossings.events]);
+  const hourly = useMemo(() => aggregateWibDay(crossings.events, dayStartMs), [crossings.events, dayStartMs]);
   const events = crossings.events.slice(-9).reverse();
   const reviewed = counts.approved + counts.rejected + counts.relabeled;
   const item = REVIEW_ITEMS[reviewIdx % REVIEW_ITEMS.length];
@@ -251,7 +262,7 @@ export default function App() {
   });
 
   const autoCount = useMemo(() => REVIEW_ITEMS.filter(r => r.agree && Math.min(r.modelAConf, r.modelBConf) >= threshold).length, [threshold]);
-  const nowHour = wibHour(feed.startMs + crossings.tick * CROSSING_INTERVAL_MS);
+  const nowHour = Math.floor((simulationMs - dayStartMs) / HOUR_MS);
   const maxHour = Math.max(...hourly.map(h => h.total));
   const peakHour = hourly.findIndex(h => h.total === maxHour);
 
@@ -286,7 +297,7 @@ export default function App() {
             <button aria-label={`Active alerts: ${alerts.filter(a => !a.ack).length}`} className="relative rounded border border-[#24352b] bg-[#0e1511] p-2 text-zinc-300 hover:text-white">
               <Bell size={14} /><span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 font-mono text-[8px] font-bold text-white">{alerts.filter(a => !a.ack).length}</span>
             </button>
-            <button onClick={() => setPaused(p => !p)} className={`flex items-center gap-1.5 rounded px-3 py-2 font-mono text-[10px] font-bold ${paused ? "bg-lime-400 text-black" : "bg-[#16211a] text-zinc-200 border border-[#24352b]"}`}>
+            <button onClick={togglePause} className={`flex items-center gap-1.5 rounded px-3 py-2 font-mono text-[10px] font-bold ${paused ? "bg-lime-400 text-black" : "bg-[#16211a] text-zinc-200 border border-[#24352b]"}`}>
               {paused ? <Play size={12} /> : <Pause size={12} />} {paused ? "RESUME DEMO" : "PAUSE DEMO"}
             </button>
           </div>
@@ -370,7 +381,7 @@ export default function App() {
 
           {/* Hourly chart */}
           <div className="overflow-hidden rounded-lg border border-[#1c2a21] bg-[#0b100d]">
-            <PanelHead icon={Activity} title="FLOW PER HOUR" sub="stacked • by load class • live" right={<span className="flex gap-2 font-mono text-[8px]"><span className="text-lime-300">■ CONT</span><span className="text-amber-300">■ EMPTY</span>{totals.ambiguous > 0 && <span className="text-zinc-400">■ AMB</span>}</span>} />
+            <PanelHead icon={Activity} title="FLOW PER HOUR" sub="stacked • by load class • today WIB" right={<span className="flex gap-2 font-mono text-[8px]"><span className="text-lime-300">■ CONT</span><span className="text-amber-300">■ EMPTY</span>{hourly.some(hour => hour.ambiguous > 0) && <span className="text-zinc-400">■ AMB</span>}</span>} />
             <div className="p-3 pt-5">
               <div className="flex h-28 items-end gap-[3px]">
                 {hourly.map((d, hour) => (
@@ -427,7 +438,7 @@ export default function App() {
             </div>
           </div>
 
-          <CameraPanel name="IN" stream={SYNTHETIC_STREAM_LABELS.In} fps={cameras.In.decodeFps} latency={medianLatency} cpu={metrics.cpu} gpu={metrics.gpu} paused={paused} large
+          <CameraPanel name="IN" stream={SYNTHETIC_STREAM_LABELS.In} fps={cameras.In.decodeFps} latency={medianLatency} cpu={metrics.cpu} gpu={metrics.gpu} paused={paused} wib={wib} large
             boxes={<>
               <DetBox x={8} y={38} w={22} h={34} label="truck_container" conf={0.96} id="00942" drift />
               <DetBox x={36} y={30} w={20} h={30} label="truck_container" conf={0.93} id="00938" />

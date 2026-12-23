@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AREA_IDS, CAMERA_IDS, isCrossingEvent, type PtzState } from "./contract.ts";
-import { CROSSING_INTERVAL_MS, DAY_MS, HEALTH_INTERVAL_MS, createSyntheticFeed } from "./syntheticFeed.ts";
+import { CROSSING_INTERVAL_MS, HEALTH_INTERVAL_MS, createSyntheticFeed } from "./syntheticFeed.ts";
+import { DAY_MS, HOUR_MS } from "./wib.ts";
 
 const seed = 42;
 const ticks = Array.from({ length: 128 }, (_, index) => index + 1);
@@ -46,6 +47,15 @@ test("generated crossings cover every area/direction pair and have unique IDs an
   assert.ok(live.some(event => event.loadClass === "ambiguous"));
 });
 
+test("live IDs stay distinct when rejected history leaves gaps in the seed IDs", () => {
+  const feed = createSyntheticFeed(seed, 2 * HOUR_MS); // Near the epoch, some seed timestamps are negative.
+  assert.ok(feed.history.length > 0 && feed.history.length < createSyntheticFeed(seed).history.length);
+  const live = ticks.flatMap(tick => feed.crossingsAt(tick, "reference-valid"));
+  assert.equal(live.length, ticks.length);
+  const ids = [...feed.history, ...live].map(event => event.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
 test("moved PTZ suppresses its own crossings without changing the fixed cameras", () => {
   const feed = createSyntheticFeed(seed);
   let suppressed = 0;
@@ -60,6 +70,19 @@ test("moved PTZ suppresses its own crossings without changing the fixed cameras"
     }
   }
   assert.ok(suppressed > 0 && suppressed < ticks.length);
+});
+
+test("the feed fails closed on invalid runtime inputs", () => {
+  const feed = createSyntheticFeed(seed);
+  for (const tick of [-1, NaN, 1.5, Number.MAX_SAFE_INTEGER]) {
+    assert.deepEqual(feed.crossingsAt(tick, "reference-valid"), []);
+    assert.throws(() => feed.healthAt(tick, "reference-valid"), RangeError);
+  }
+  assert.deepEqual(feed.crossingsAt(0, "reference-valid"), []);
+  const invalidState = "unknown" as PtzState;
+  assert.deepEqual(feed.crossingsAt(1, invalidState), []);
+  assert.throws(() => feed.healthAt(0, invalidState), RangeError);
+  for (const startMs of [-1, NaN]) assert.throws(() => createSyntheticFeed(seed, startMs), RangeError);
 });
 
 test("camera health reports coverage, distinct frame rates, and unknown absolute lag", () => {

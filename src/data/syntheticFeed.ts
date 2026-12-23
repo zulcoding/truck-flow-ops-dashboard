@@ -1,14 +1,13 @@
 import {
-  AREA_IDS, AREAS, CAMERA_IDS, DIRECTIONS, computeCoverage, isCrossingEvent,
+  AREA_IDS, AREAS, CAMERA_IDS, DIRECTIONS, computeCoverage, isCrossingEvent, isTimestampMs,
   type AreaId, type CameraHealthSnapshot, type CameraId, type CrossingCandidate,
   type CrossingEvent, type LoadClass, type MonitoringFeed, type PtzState,
 } from "./contract.ts";
+import { DAY_MS, HOUR_MS, wibDayStartMs } from "./wib.ts";
 
+export { DAY_MS, HOUR_MS, WIB_OFFSET_MS } from "./wib.ts";
 export const CROSSING_INTERVAL_MS = 5200;
 export const HEALTH_INTERVAL_MS = 1400;
-export const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
-export const HOUR_MS = 60 * 60 * 1000;
-export const DAY_MS = 24 * HOUR_MS;
 const DEMO_START_MS = Date.UTC(2026, 11, 23, 7, 22, 8);
 
 // Display labels only; no streams or network resources are opened.
@@ -32,12 +31,12 @@ function seededRandom(seed: number) {
 type Random = ReturnType<typeof seededRandom>;
 const pick = <T>(items: readonly T[], random: Random): T => items[Math.floor(random() * items.length)];
 
-function makeCandidate(id: number, occurredAtMs: number, areaId: AreaId, loadClass: LoadClass, ptzState: PtzState, random: Random): CrossingCandidate {
+function makeCandidate(id: string, plateNumber: number, occurredAtMs: number, areaId: AreaId, loadClass: LoadClass, ptzState: PtzState, random: Random): CrossingCandidate {
   const fields = {
-    id: `demo-${id}`, occurredAtMs, areaId, loadClass,
+    id, occurredAtMs, areaId, loadClass,
     direction: pick(DIRECTIONS, random),
     confidence: (78 + Math.floor(random() * 21)) / 100,
-    plateLabel: `DEMO-${String(id).padStart(2, "0")}`,
+    plateLabel: `DEMO-${String(plateNumber).padStart(2, "0")}`,
   };
   const cameraId = AREAS[areaId].primary;
   return cameraId === "Buffer PTZ" ? { ...fields, cameraId, ptzState } : { ...fields, cameraId, ptzState: null };
@@ -59,35 +58,45 @@ const HEALTH_BASELINE = {
 
 function createHistory(startMs: number, random: Random): CrossingEvent[] {
   const candidates: CrossingCandidate[] = [];
-  const midnightMs = Math.floor((startMs + WIB_OFFSET_MS) / DAY_MS) * DAY_MS - WIB_OFFSET_MS;
+  const midnightMs = wibDayStartMs(startMs);
   for (const cameraId of CAMERA_IDS) {
     const areas = AREA_IDS.filter(areaId => AREAS[areaId].primary === cameraId);
     for (const loadClass of ["container", "empty"] as const) {
       for (let i = 0; i < BASELINE[cameraId][loadClass]; i++) {
         const timestamp = midnightMs + pick(WEIGHTED_HOURS, random) * HOUR_MS + Math.floor(random() * HOUR_MS);
         const occurredAtMs = timestamp >= startMs ? timestamp - DAY_MS : timestamp;
-        candidates.push(makeCandidate(candidates.length + 1, occurredAtMs, pick(areas, random), loadClass, "reference-valid", random));
+        const number = candidates.length + 1;
+        candidates.push(makeCandidate(`demo-history-${number}`, number, occurredAtMs, pick(areas, random), loadClass, "reference-valid", random));
       }
     }
   }
   return candidates.filter(isCrossingEvent).sort((a, b) => a.occurredAtMs - b.occurredAtMs);
 }
 
+function isPtzState(value: unknown): value is PtzState {
+  return value === "reference-valid" || value === "moved";
+}
+
 export function createSyntheticFeed(seed: number, startMs = DEMO_START_MS): MonitoringFeed & { readonly source: "synthetic" } {
+  if (!isTimestampMs(startMs)) throw new RangeError("Invalid synthetic feed start timestamp");
   const history = createHistory(startMs, seededRandom(seed));
   return {
     source: "synthetic",
     startMs,
     history,
     crossingsAt(tick, ptzState) {
+      if (!Number.isSafeInteger(tick) || tick < 1 || !isPtzState(ptzState)) return [];
       const random = seededRandom(seed ^ Math.imul(tick, 0x9e3779b1));
       const areaId = pick(AREA_IDS, random);
       const roll = random();
-      const candidate = makeCandidate(history.length + tick, startMs + tick * CROSSING_INTERVAL_MS,
+      const candidate = makeCandidate(`demo-live-${tick}`, history.length + tick, startMs + tick * CROSSING_INTERVAL_MS,
         areaId, roll < 0.05 ? "ambiguous" : roll < 0.58 ? "container" : "empty", ptzState, random);
       return isCrossingEvent(candidate) ? [candidate] : [];
     },
     healthAt(tick, ptzState) {
+      if (!Number.isSafeInteger(tick) || tick < 0 || !isPtzState(ptzState)) throw new RangeError("Invalid synthetic health input");
+      const atMs = startMs + tick * HEALTH_INTERVAL_MS;
+      if (!isTimestampMs(atMs)) throw new RangeError("Invalid synthetic health timestamp");
       const random = seededRandom(seed ^ Math.imul(tick, 0x85ebca6b) ^ 0x1b873593);
       const sample = (cameraId: CameraId, noData = false) => {
         const nominal = HEALTH_BASELINE[cameraId];
@@ -115,7 +124,7 @@ export function createSyntheticFeed(seed: number, startMs = DEMO_START_MS): Moni
         ? { ...bufferMetrics, cameraId: "Buffer PTZ", ptzState, state: "no-data" }
         : { ...bufferMetrics, cameraId: "Buffer PTZ", ptzState, state: "ok" };
       return {
-        atMs: startMs + tick * HEALTH_INTERVAL_MS,
+        atMs,
         cameras: {
           In: { ...sample("In"), cameraId: "In", ptzState: null, state: "ok" },
           Out: { ...sample("Out"), cameraId: "Out", ptzState: null, state: "degraded" },

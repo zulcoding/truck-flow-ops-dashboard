@@ -19,7 +19,7 @@ export type PtzState = "reference-valid" | "moved";
 export const PTZ_REFERENCE_DEGREES = 142;
 export const PTZ_TOLERANCE_DEGREES = 3;
 export function ptzStateForAngle(angle: number): PtzState {
-  return Math.abs(angle - PTZ_REFERENCE_DEGREES) <= PTZ_TOLERANCE_DEGREES
+  return Number.isFinite(angle) && Math.abs(angle - PTZ_REFERENCE_DEGREES) <= PTZ_TOLERANCE_DEGREES
     ? "reference-valid" : "moved";
 }
 
@@ -43,6 +43,14 @@ function includes<T>(values: readonly T[], value: unknown): value is T {
   return values.some(candidate => candidate === value);
 }
 
+function isNonnegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function isTimestampMs(value: unknown): value is number {
+  return isNonnegativeInteger(value) && value <= 8.64e15;
+}
+
 // Only the area's primary emits a canonical crossing; observer views cannot double count it.
 export function isCrossingEvent(value: unknown): value is CrossingEvent {
   if (!value || typeof value !== "object") return false;
@@ -50,13 +58,13 @@ export function isCrossingEvent(value: unknown): value is CrossingEvent {
   return includes(AREA_IDS, areaId) && includes(DIRECTIONS, direction) && includes(LOAD_CLASSES, loadClass)
     && cameraId === AREAS[areaId].primary && ptzState === (cameraId === "Buffer PTZ" ? "reference-valid" : null)
     && typeof id === "string" && id.length > 0 && typeof plateLabel === "string"
-    && typeof occurredAtMs === "number" && Number.isSafeInteger(occurredAtMs) && occurredAtMs >= 0 && occurredAtMs <= 8.64e15
+    && isTimestampMs(occurredAtMs)
     && typeof confidence === "number" && confidence >= 0 && confidence <= 1;
 }
 
 export type LoadCounts = Readonly<Record<LoadClass, number> & { total: number }>;
 
-export function aggregateCrossings(candidates: Iterable<CrossingCandidate>): LoadCounts {
+export function aggregateCrossings(candidates: Iterable<unknown>): LoadCounts {
   const counts = { container: 0, empty: 0, ambiguous: 0 };
   for (const candidate of candidates) {
     if (isCrossingEvent(candidate)) counts[candidate.loadClass]++;
@@ -69,8 +77,7 @@ export type Coverage = { validSamples: number; expectedSamples: number; percent:
 // Coverage is usable observation opportunities / expected opportunities for a camera/area window.
 // No opportunities (null) is distinct from an observed window with none usable (0%).
 export function computeCoverage(validSamples: number, expectedSamples: number): Coverage {
-  if (!Number.isSafeInteger(validSamples) || !Number.isSafeInteger(expectedSamples)
-    || validSamples < 0 || validSamples > expectedSamples) {
+  if (!isNonnegativeInteger(validSamples) || !isNonnegativeInteger(expectedSamples) || validSamples > expectedSamples) {
     throw new RangeError("Expected nonnegative integer sample counts with valid <= expected");
   }
   return { validSamples, expectedSamples, percent: expectedSamples === 0 ? null : validSamples / expectedSamples * 100 };

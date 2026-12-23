@@ -44,7 +44,7 @@ test("coverage distinguishes partial, complete, absent, and unmeasured observati
   assert.equal(computeCoverage(8, 8).percent, 100);
   assert.equal(computeCoverage(0, 8).percent, 0);
   assert.equal(computeCoverage(0, 0).percent, null);
-  for (const [valid, expected] of [[-1, 8], [8, 3], [0, -1], [1, 2.5], [NaN, 8], [1, Infinity]]) {
+  for (const [valid, expected] of [[-1, 8], [8, 3], [0, -1], [1, 2.5], [NaN, 8], [1, NaN], [1, Infinity]]) {
     assert.throws(() => computeCoverage(valid, expected), RangeError);
   }
 });
@@ -69,13 +69,20 @@ test("all four areas accept both directions from their primary, not their observ
   }
 });
 
-test("runtime validation rejects malformed crossings", () => {
-  for (const invalid of [
+test("runtime validation rejects malformed crossings and excludes them from totals", () => {
+  const malformed = [
     null, {}, { ...container, areaId: 5 }, { ...container, areaId: "1" },
     { ...container, direction: "MOVE" }, { ...container, direction: undefined },
     { ...container, loadClass: "unknown" }, { ...container, confidence: 1.1 },
-    { ...container, occurredAtMs: Infinity }, { ...buffer, ptzState: null },
-  ]) {
-    assert.equal(isCrossingEvent(invalid), false);
-  }
+    { ...container, occurredAtMs: Infinity }, { ...container, occurredAtMs: NaN },
+    { ...container, occurredAtMs: -1 }, { ...container, occurredAtMs: "1000" },
+    { ...buffer, ptzState: null }, { ...buffer, ptzState: "unknown" },
+    { ...container, ptzState: "reference-valid" },
+  ];
+  for (const invalid of malformed) assert.equal(isCrossingEvent(invalid), false);
+  assert.deepEqual(aggregateCrossings([container, ...malformed]), { container: 1, empty: 0, ambiguous: 0, total: 1 });
+});
+
+test("non-numeric PTZ angles cannot validate the reference", () => {
+  for (const angle of [NaN, Infinity, "142" as unknown as number]) assert.equal(ptzStateForAngle(angle), "moved");
 });
