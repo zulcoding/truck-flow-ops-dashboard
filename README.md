@@ -14,8 +14,8 @@ npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. Do not expose the development server to
-other hosts: the Arena B Vite pin has a [known dev-server advisory](https://github.com/advisories/GHSA-p4f5-76q4-ffq7).
+Open the localhost URL printed by Vite. Vite is pinned to 7.3.8, which fixes
+[the dev-server advisory affecting 7.3.7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7).
 
 To check and preview a production build:
 
