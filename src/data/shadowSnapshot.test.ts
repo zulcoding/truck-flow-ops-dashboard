@@ -39,6 +39,19 @@ test("replay areas match SARIn and SAROut assignments; Buffer has tracks only", 
   assert.ok(SHADOW_REPLAY.cameras["502"].tracks.length > 0);
 });
 
+test("A4 outbound observer arrow points down in image coordinates", () => {
+  const a4 = SHADOW_REPLAY.areas.find(area => area.id === "A4");
+  assert.ok(a4);
+  // ShadowDashboard rotates the arrow by line angle + 90 degrees, so the
+  // clockwise-perpendicular vector is (-dy, dx). The calibrated A4 forward
+  // direction is down (positive image y); the reversed endpoint order gave
+  // a negative y component and pointed the arrow up.
+  const dx = a4.line.end.x - a4.line.start.x;
+  const dy = a4.line.end.y - a4.line.start.y;
+  const perpendicular = { x: -dy, y: dx };
+  assert.ok(perpendicular.y > 0, `A4 arrow y component must be > 0, got ${perpendicular.y}`);
+});
+
 test("rejects invalid timestamps, missing/extra cameras, and wrong area count", () => {
   assert.equal(isShadowSnapshot(null), false);
   assert.equal(isShadowSnapshot([]), false);
