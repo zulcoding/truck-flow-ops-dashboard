@@ -99,7 +99,7 @@ Example JSON (schema: [`src/data/shadowSnapshot.ts`](src/data/shadowSnapshot.ts)
     { "id": "A1", "camera": "102", "direction": "inbound", "role": "primary", "line": { "start": { "x": 0.12, "y": 0.69 }, "end": { "x": 0.43, "y": 0.6 } }, "counter": 2 },
     { "id": "A2", "camera": "202", "direction": "outbound", "role": "primary", "line": { "start": { "x": 0.43, "y": 0.48 }, "end": { "x": 0.12, "y": 0.57 } }, "counter": 20 },
     { "id": "A3", "camera": "202", "direction": "inbound", "role": "observer", "line": { "start": { "x": 0.58, "y": 0.65 }, "end": { "x": 0.9, "y": 0.56 } }, "counter": 17 },
-    { "id": "A4", "camera": "102", "direction": "outbound", "role": "observer", "line": { "start": { "x": 0.9, "y": 0.55 }, "end": { "x": 0.58, "y": 0.64 } }, "counter": 13 }
+    { "id": "A4", "camera": "102", "direction": "outbound", "role": "observer", "line": { "start": { "x": 0.58, "y": 0.64 }, "end": { "x": 0.9, "y": 0.55 } }, "counter": 13 }
   ],
   "counters": { "in": { "primary": 2, "observer": 17 }, "out": { "primary": 20, "observer": 13 } }
 }
@@ -123,6 +123,10 @@ Example JSON (schema: [`src/data/shadowSnapshot.ts`](src/data/shadowSnapshot.ts)
 
 The OCR service still needs to emit this JSON and, later, synchronized frame
 images. Frame transport and OCR-server monitoring setup are outside this slice.
+
+As of 24 Dec 2026, this repository is a replay/contract archive. Any live
+monitoring service is operated separately, is not deployed from this
+repository, and is not proven to emit this exact schema.
 
 **Deploy/publish: HOLD** pending owner approval. See [PLAN.md](PLAN.md) for
 future slices.
