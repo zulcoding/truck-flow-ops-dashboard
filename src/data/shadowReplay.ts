@@ -42,7 +42,7 @@ export const SHADOW_REPLAY: ShadowSnapshot = {
     area("A1", "102", "inbound", "primary", 2, [0.12, 0.69, 0.43, 0.60]), // sar_in/left
     area("A2", "202", "outbound", "primary", 20, [0.43, 0.48, 0.12, 0.57]), // sar_out/left
     area("A3", "202", "inbound", "observer", 17, [0.58, 0.65, 0.90, 0.56]), // sar_out/right
-    area("A4", "102", "outbound", "observer", 13, [0.90, 0.55, 0.58, 0.64]), // sar_in/right
+    area("A4", "102", "outbound", "observer", 13, [0.58, 0.64, 0.90, 0.55]), // sar_in/right
   ],
   counters: { in: { primary: 2, observer: 17 }, out: { primary: 20, observer: 13 } },
 };
